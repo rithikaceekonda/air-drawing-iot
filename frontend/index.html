@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Air Drawing — Smart Device Control</title>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:        #0d0d0f;
+      --surface:   #18181b;
+      --surface2:  #27272a;
+      --border:    #3f3f46;
+      --text:      #f4f4f5;
+      --muted:     #a1a1aa;
+      --purple:    #7c3aed;
+      --purple-lt: #a78bfa;
+      --green:     #22c55e;
+      --red:       #ef4444;
+      --amber:     #f59e0b;
+      --blue:      #3b82f6;
+      --teal:      #14b8a6;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 24px 16px;
+      gap: 20px;
+    }
+
+    /* ── Header ── */
+    header {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+    }
+    header h1 { font-size: 1.4rem; font-weight: 600; letter-spacing: -.3px; }
+    header p  { font-size: 13px; color: var(--muted); }
+
+    /* ── Stage (video + canvas) ── */
+    #stage {
+      position: relative;
+      width: 640px;
+      height: 480px;
+      border-radius: 16px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: #000;
+    }
+    @media (max-width: 680px) {
+      #stage { width: 100%; height: auto; aspect-ratio: 4/3; }
+      #canvas { width: 100%; height: 100%; }
+    }
+    #video  { position: absolute; inset: 0; width: 100%; height: 100%; transform: scaleX(-1); object-fit: cover; }
+    #canvas { position: absolute; inset: 0; width: 640px; height: 480px; }
+
+    /* ── HUD (on-video overlay) ── */
+    #hud {
+      position: absolute;
+      top: 14px; left: 14px;
+      background: rgba(0,0,0,.72);
+      backdrop-filter: blur(6px);
+      border: 1px solid rgba(255,255,255,.08);
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 13px;
+      line-height: 2;
+      min-width: 200px;
+    }
+    #hud .row { display: flex; justify-content: space-between; gap: 16px; }
+    #hud .key { color: var(--muted); }
+    #hud .val { font-weight: 600; color: var(--purple-lt); }
+
+    /* ── Clear button ── */
+    #btn-clear {
+      position: absolute;
+      bottom: 14px; right: 14px;
+      background: rgba(0,0,0,.72);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 6px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 12px;
+      transition: background .15s, color .15s;
+    }
+    #btn-clear:hover { background: var(--surface2); color: var(--text); }
+
+    /* ── Countdown ring for shape recognition ── */
+    #countdown-ring {
+      position: absolute;
+      bottom: 14px; left: 14px;
+      width: 44px; height: 44px;
+      display: none;
+    }
+    #countdown-ring svg { width: 100%; height: 100%; }
+
+    /* ── Device status panel ── */
+    #status-panel {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 12px;
+      width: 640px;
+    }
+    @media (max-width: 680px) { #status-panel { width: 100%; } }
+
+    .device-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      transition: border-color .3s;
+    }
+    .device-card.active { border-color: var(--green); }
+
+    .device-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .device-name { font-size: 14px; font-weight: 600; }
+    .device-icon { font-size: 20px; }
+
+    .device-state {
+      font-size: 22px;
+      font-weight: 700;
+      transition: color .3s;
+    }
+    .device-state.on  { color: var(--green); }
+    .device-state.off { color: var(--red); }
+
+    .device-triggers {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .badge {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 20px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    /* ── Gesture guide ── */
+    #gesture-guide {
+      width: 640px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 20px;
+    }
+    @media (max-width: 680px) { #gesture-guide { width: 100%; } }
+    #gesture-guide h2 { font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; margin-bottom: 12px; }
+    .guide-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+    .guide-item { text-align: center; }
+    .guide-icon { font-size: 28px; margin-bottom: 4px; }
+    .guide-label { font-size: 11px; color: var(--muted); line-height: 1.4; }
+    .guide-cmd   { font-size: 11px; font-weight: 600; color: var(--purple-lt); margin-top: 2px; }
+
+    /* ── Activity log ── */
+    #log-wrap {
+      width: 640px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    @media (max-width: 680px) { #log-wrap { width: 100%; } }
+    #log-header { padding: 10px 16px; border-bottom: 1px solid var(--border); font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+    #log {
+      height: 80px;
+      overflow-y: auto;
+      padding: 8px 16px;
+      font-size: 12px;
+      font-family: 'SF Mono', 'Fira Code', monospace;
+      color: var(--muted);
+      line-height: 1.8;
+    }
+    #log .entry-cmd { color: var(--purple-lt); }
+    #log .entry-warn { color: var(--amber); }
+    #log .entry-ok   { color: var(--green); }
+
+    /* ── Connection indicator ── */
+    #conn-dot {
+      position: absolute;
+      top: 14px; right: 14px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(0,0,0,.72);
+      border: 1px solid rgba(255,255,255,.08);
+      padding: 5px 10px;
+      border-radius: 20px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--red); transition: background .3s; }
+    .dot.connected { background: var(--green); }
+
+    /* ── Flash feedback ── */
+    #flash {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      border-radius: 16px;
+      opacity: 0;
+      transition: opacity .1s;
+    }
+    #flash.show { opacity: 1; animation: flash-anim .4s ease forwards; }
+    @keyframes flash-anim {
+      0%   { opacity: .4; }
+      100% { opacity: 0; }
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>✋ Air Drawing — Smart Device Control</h1>
+  <p>Draw shapes or make gestures in the air to control IoT devices</p>
+</header>
+
+<!-- ── Main video stage ── -->
+<div id="stage">
+  <video id="video" playsinline muted></video>
+  <canvas id="canvas" width="640" height="480"></canvas>
+
+  <!-- HUD overlay -->
+  <div id="hud">
+    <div class="row"><span class="key">Gesture</span><span class="val" id="hud-gesture">detecting…</span></div>
+    <div class="row"><span class="key">Shape</span>  <span class="val" id="hud-shape">—</span></div>
+    <div class="row"><span class="key">Command</span><span class="val" id="hud-cmd">—</span></div>
+  </div>
+
+  <!-- Connection indicator -->
+  <div id="conn-dot"><div class="dot" id="dot"></div><span id="conn-label">offline</span></div>
+
+  <!-- Clear button -->
+  <button id="btn-clear">✕ clear</button>
+
+  <!-- Flash feedback -->
+  <div id="flash"></div>
+
+  <!-- Countdown ring -->
+  <div id="countdown-ring">
+    <svg viewBox="0 0 44 44">
+      <circle cx="22" cy="22" r="18" fill="none" stroke="rgba(255,255,255,.15)" stroke-width="3"/>
+      <circle id="ring-arc" cx="22" cy="22" r="18" fill="none" stroke="#7c3aed"
+              stroke-width="3" stroke-dasharray="113" stroke-dashoffset="113"
+              stroke-linecap="round" transform="rotate(-90 22 22)" style="transition:stroke-dashoffset .1s linear"/>
+    </svg>
+  </div>
+</div>
+
+<!-- ── Device status cards ── -->
+<div id="status-panel">
+  <div class="device-card" id="card-1">
+    <div class="device-header">
+      <span class="device-name">Light</span>
+      <span class="device-icon">💡</span>
+    </div>
+    <div class="device-state off" id="d1-state">OFF</div>
+    <div class="device-triggers">
+      <span class="badge">⭕ Circle → ON</span>
+      <span class="badge">➡ Line → OFF</span>
+    </div>
+  </div>
+
+  <div class="device-card" id="card-2">
+    <div class="device-header">
+      <span class="device-name">Fan</span>
+      <span class="device-icon">🌀</span>
+    </div>
+    <div class="device-state off" id="d2-state">OFF</div>
+    <div class="device-triggers">
+      <span class="badge">✌ 2-Fingers → ON</span>
+      <span class="badge">✊ Fist → OFF</span>
+    </div>
+  </div>
+</div>
+
+<!-- ── Gesture guide ── -->
+<div id="gesture-guide">
+  <h2>Gesture / Shape Guide</h2>
+  <div class="guide-grid">
+    <div class="guide-item">
+      <div class="guide-icon">⭕</div>
+      <div class="guide-label">Draw circle<br>in air</div>
+      <div class="guide-cmd">Light ON</div>
+    </div>
+    <div class="guide-item">
+      <div class="guide-icon">➡️</div>
+      <div class="guide-label">Draw straight<br>line</div>
+      <div class="guide-cmd">Light OFF</div>
+    </div>
+    <div class="guide-item">
+      <div class="guide-icon">✌️</div>
+      <div class="guide-label">Two fingers<br>raised</div>
+      <div class="guide-cmd">Fan ON</div>
+    </div>
+    <div class="guide-item">
+      <div class="guide-icon">✊</div>
+      <div class="guide-label">Closed fist<br>gesture</div>
+      <div class="guide-cmd">Fan OFF</div>
+    </div>
+  </div>
+</div>
+
+<!-- ── Activity log ── -->
+<div id="log-wrap">
+  <div id="log-header">Activity Log</div>
+  <div id="log"></div>
+</div>
+
+<script>
+// ════════════════════════════════════════════════════════
+//  CONFIG  — edit these to match your setup
+// ════════════════════════════════════════════════════════
+const CONFIG = {
+  BACKEND_URL:     'http://localhost:5000',
+  SMOOTH_ALPHA:    0.5,      // EMA factor (lower = smoother / more lag)
+  TRAIL_MAX:       90,       // max fingertip trail points
+  MOVE_THRESHOLD:  10,       // px: min movement to add to trail
+  CIRCLE_MAX_RATIO:1.45,     // max bbox aspect ratio for circle
+  CIRCLE_ERR_RATIO:0.38,     // max allowed radial deviation ratio
+  LINE_MIN_ASPECT: 3.2,      // min bbox aspect ratio for line
+  LINE_STRAIGHTNESS:0.18,    // max lateral deviation ratio for line
+  TRAIL_MIN_PTS:   22,       // min trail points before recognition
+  CMD_COOLDOWN_MS: 1600,     // ms between commands
+  HOLD_FRAMES:     18,       // frames fist/2-finger must be held
+  VOICE_ENABLED:   true,
+  DRAW_COLOR:      '#7c3aed',
+  LAND_COLOR:      '#a78bfa',
+};
+
+// ════════════════════════════════════════════════════════
+//  DOM refs
+// ════════════════════════════════════════════════════════
+const video   = document.getElementById('video');
+const canvas  = document.getElementById('canvas');
+const ctx     = canvas.getContext('2d');
+const flash   = document.getElementById('flash');
+const ringArc = document.getElementById('ring-arc');
+const ringWrap= document.getElementById('countdown-ring');
+
+// ════════════════════════════════════════════════════════
+//  STATE
+// ════════════════════════════════════════════════════════
+let trail    = [];
+let smoothX  = 0, smoothY = 0;
+let lastCmd  = 0;
+let holdCounter = { gesture: null, count: 0 };
+let backendAlive = false;
+let d1 = false, d2 = false;
+
+// ════════════════════════════════════════════════════════
+//  LANDMARK HELPERS
+// ════════════════════════════════════════════════════════
+// MediaPipe hand landmark indices
+const LM = { WRIST:0, THUMB_TIP:4, INDEX_MCP:5, INDEX_PIP:6, INDEX_TIP:8,
+             MID_MCP:9, MID_PIP:10, MID_TIP:12,
+             RING_PIP:14, RING_TIP:16, PINKY_PIP:18, PINKY_TIP:20 };
+
+function tipUp(lm, tip, pip) {
+  // image y-axis points down; tip.y < pip.y means finger extended
+  return lm[tip].y < lm[pip].y;
+}
+
+// ════════════════════════════════════════════════════════
+//  GESTURE CLASSIFIER
+// ════════════════════════════════════════════════════════
+function classifyGesture(lm) {
+  const idx   = tipUp(lm, LM.INDEX_TIP,  LM.INDEX_PIP);
+  const mid   = tipUp(lm, LM.MID_TIP,   LM.MID_PIP);
+  const ring  = tipUp(lm, LM.RING_TIP,  LM.RING_PIP);
+  const pinky = tipUp(lm, LM.PINKY_TIP, LM.PINKY_PIP);
+
+  if (!idx && !mid && !ring && !pinky) return 'fist';
+  if ( idx && !mid && !ring && !pinky) return 'one-finger';
+  if ( idx &&  mid && !ring && !pinky) return 'two-finger';
+  return 'other';
+}
+
+// ════════════════════════════════════════════════════════
+//  SHAPE RECOGNISER
+// ════════════════════════════════════════════════════════
+function recogniseShape(pts) {
+  if (pts.length < CONFIG.TRAIL_MIN_PTS) return null;
+
+  const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+  const minX = Math.min(...xs), maxX = Math.max(...xs);
+  const minY = Math.min(...ys), maxY = Math.max(...ys);
+  const W = maxX - minX, H = maxY - minY;
+  if (W < 30 && H < 30) return null;
+
+  const aspect = Math.max(W, H) / (Math.min(W, H) + 1);
+
+  // ── Circle test ──
+  if (aspect < CONFIG.CIRCLE_MAX_RATIO) {
+    const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+    const r  = (W + H) / 4;
+    const avgErr = pts.reduce((s, p) =>
+      s + Math.abs(Math.hypot(p.x - cx, p.y - cy) - r), 0) / pts.length;
+    // also check trail wraps around (start ≈ end)
+    const closeGap = Math.hypot(pts[0].x - pts.at(-1).x, pts[0].y - pts.at(-1).y);
+    if (avgErr < r * CONFIG.CIRCLE_ERR_RATIO && closeGap < r * 0.9) return 'circle';
+  }
+
+  // ── Line test ──
+  if (aspect > CONFIG.LINE_MIN_ASPECT) {
+    // Measure max lateral deviation from the principal axis
+    const dx = (pts.at(-1).x - pts[0].x), dy = (pts.at(-1).y - pts[0].y);
+    const len = Math.hypot(dx, dy) + 1;
+    const maxDev = pts.reduce((mx, p) => {
+      const dev = Math.abs((p.x - pts[0].x) * dy - (p.y - pts[0].y) * dx) / len;
+      return Math.max(mx, dev);
+    }, 0);
+    if (maxDev / Math.max(W, H) < CONFIG.LINE_STRAIGHTNESS) return 'line';
+  }
+
+  return null;
+}
+
+// ════════════════════════════════════════════════════════
+//  COMMAND → DEVICE MAPPING
+// ════════════════════════════════════════════════════════
+const CMD_MAP = {
+  circle:       { command:'light_on',  label:'Light ON',  color:'#22c55e', device:1 },
+  line:         { command:'light_off', label:'Light OFF', color:'#ef4444', device:1 },
+  'two-finger': { command:'fan_on',    label:'Fan ON',    color:'#22c55e', device:2 },
+  fist:         { command:'fan_off',   label:'Fan OFF',   color:'#ef4444', device:2 },
+};
+
+// ── Add more devices here without touching anything else ──
+// Example: CMD_MAP['three-finger'] = { command:'ac_on', label:'AC ON', color:'#22c55e', device:3 };
+
+// ════════════════════════════════════════════════════════
+//  SEND COMMAND
+// ════════════════════════════════════════════════════════
+async function sendCommand(key) {
+  const now = Date.now();
+  if (now - lastCmd < CONFIG.CMD_COOLDOWN_MS) return;
+  const mapping = CMD_MAP[key];
+  if (!mapping) return;
+  lastCmd = now;
+
+  // UI feedback
+  document.getElementById('hud-cmd').textContent = mapping.label;
+  flashStage(mapping.color);
+  logEntry(mapping.label, 'cmd');
+  if (CONFIG.VOICE_ENABLED) speak(mapping.label);
+  updateDevice(mapping.device, mapping.command.endsWith('on'));
+
+  // Send to backend
+  try {
+    const res = await fetch(`${CONFIG.BACKEND_URL}/command`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command: mapping.command }),
+    });
+    if (res.ok) {
+      if (!backendAlive) setConn(true);
+      logEntry(`backend ack: ${mapping.command}`, 'ok');
+    }
+  } catch (e) {
+    if (backendAlive) setConn(false);
+    logEntry('backend unreachable — running in demo mode', 'warn');
+  }
+}
+
+// ════════════════════════════════════════════════════════
+//  UI HELPERS
+// ════════════════════════════════════════════════════════
+function updateDevice(n, on) {
+  const stateEl = document.getElementById(`d${n}-state`);
+  const cardEl  = document.getElementById(`card-${n}`);
+  stateEl.textContent = on ? 'ON' : 'OFF';
+  stateEl.className = `device-state ${on ? 'on' : 'off'}`;
+  cardEl.classList.toggle('active', on);
+  if (n === 1) d1 = on;
+  if (n === 2) d2 = on;
+}
+
+function flashStage(color) {
+  flash.style.background = color;
+  flash.classList.remove('show');
+  void flash.offsetWidth; // reflow
+  flash.classList.add('show');
+}
+
+function speak(text) {
+  if (!window.speechSynthesis) return;
+  const utt = new SpeechSynthesisUtterance(text);
+  utt.rate = 1.1; utt.pitch = 1;
+  speechSynthesis.cancel();
+  speechSynthesis.speak(utt);
+}
+
+function logEntry(msg, type = '') {
+  const el = document.getElementById('log');
+  const time = new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', second:'2-digit'});
+  const div = document.createElement('div');
+  div.className = type ? `entry-${type}` : '';
+  div.textContent = `[${time}] ${msg}`;
+  el.prepend(div);
+  // trim log to 60 entries
+  while (el.children.length > 60) el.removeChild(el.lastChild);
+}
+
+function setConn(alive) {
+  backendAlive = alive;
+  document.getElementById('dot').className = `dot ${alive ? 'connected' : ''}`;
+  document.getElementById('conn-label').textContent = alive ? 'connected' : 'offline';
+}
+
+// Ring animation (0–1 progress)
+function setRing(progress) {
+  const circ = 2 * Math.PI * 18; // ≈ 113
+  ringArc.style.strokeDashoffset = circ * (1 - progress);
+  ringWrap.style.display = progress > 0 ? 'block' : 'none';
+}
+
+// ════════════════════════════════════════════════════════
+//  CANVAS DRAWING
+// ════════════════════════════════════════════════════════
+function drawTrail() {
+  if (trail.length < 2) return;
+  ctx.save();
+  ctx.beginPath();
+  ctx.strokeStyle = CONFIG.DRAW_COLOR;
+  ctx.lineWidth   = 3.5;
+  ctx.lineJoin    = 'round';
+  ctx.lineCap     = 'round';
+  ctx.shadowColor = CONFIG.DRAW_COLOR;
+  ctx.shadowBlur  = 8;
+  ctx.globalAlpha = 0.9;
+  ctx.moveTo(trail[0].x, trail[0].y);
+  for (let i = 1; i < trail.length; i++) {
+    // Fade older points
+    ctx.globalAlpha = 0.3 + 0.7 * (i / trail.length);
+    ctx.lineTo(trail[i].x, trail[i].y);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawLandmarks(lm) {
+  lm.forEach((p, i) => {
+    const x = (1 - p.x) * 640; // mirrored
+    const y = p.y * 480;
+    ctx.beginPath();
+    ctx.arc(x, y, i === LM.INDEX_TIP ? 6 : 3, 0, Math.PI * 2);
+    ctx.fillStyle = i === LM.INDEX_TIP ? '#ffffff' : CONFIG.LAND_COLOR;
+    ctx.globalAlpha = 0.7;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  });
+}
+
+// ════════════════════════════════════════════════════════
+//  MEDIAPIPE RESULTS HANDLER
+// ════════════════════════════════════════════════════════
+let shapeHoldTimer = null;
+let RING_PROGRESS  = 0;
+const SHAPE_HOLD_MS = 600; // ms of no hand before triggering shape recogn.
+
+
+const hands = new Hands({
+  locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`
+});
+
+hands.setOptions({
+  maxNumHands:           1,
+  modelComplexity:       1,
+  minDetectionConfidence:0.72,
+  minTrackingConfidence: 0.65,
+});
+
+hands.onResults(results => {
+  ctx.clearRect(0, 0, 640, 480);
+
+  if (!results.multiHandLandmarks?.length) {
+    // No hand detected — start shape recognition countdown
+    if (trail.length >= CONFIG.TRAIL_MIN_PTS) {
+      if (!shapeHoldTimer) {
+        let start = Date.now();
+        shapeHoldTimer = setInterval(() => {
+          RING_PROGRESS = (Date.now() - start) / SHAPE_HOLD_MS;
+          setRing(Math.min(RING_PROGRESS, 1));
+          if (RING_PROGRESS >= 1) {
+            clearInterval(shapeHoldTimer); shapeHoldTimer = null;
+            setRing(0);
+            const shape = recogniseShape(trail);
+            document.getElementById('hud-shape').textContent = shape || '?';
+            if (shape) sendCommand(shape);
+            trail = [];
+          }
+        }, 40);
+      }
+    } else {
+      trail = [];
+      setRing(0);
+      if (shapeHoldTimer) { clearInterval(shapeHoldTimer); shapeHoldTimer = null; }
+    }
+    drawTrail(); // keep rendering the trail
+    return;
+  }
+
+  // Hand detected — cancel shape countdown
+  if (shapeHoldTimer) { clearInterval(shapeHoldTimer); shapeHoldTimer = null; setRing(0); }
+
+  const lm       = results.multiHandLandmarks[0];
+  const gesture  = classifyGesture(lm);
+
+  document.getElementById('hud-gesture').textContent = gesture;
+
+  // Mirror landmarks for display (video is mirrored)
+  const mirroredLm = lm.map(p => ({...p, x: 1 - p.x}));
+  drawLandmarks(mirroredLm);
+
+  // ── Instant gestures (fist / two-finger) with hold requirement ──
+  if (gesture === 'fist' || gesture === 'two-finger') {
+    trail = [];
+    if (holdCounter.gesture === gesture) {
+      holdCounter.count++;
+      if (holdCounter.count === CONFIG.HOLD_FRAMES) sendCommand(gesture);
+    } else {
+      holdCounter = { gesture, count: 1 };
+    }
+    return;
+  }
+
+  holdCounter = { gesture: null, count: 0 };
+
+  // ── Drawing mode (one finger up) ──
+  if (gesture === 'one-finger') {
+    const raw = lm[LM.INDEX_TIP];
+    // Mirror x to match flipped video
+    const rx = (1 - raw.x) * 640;
+    const ry = raw.y * 480;
+    smoothX = CONFIG.SMOOTH_ALPHA * smoothX + (1 - CONFIG.SMOOTH_ALPHA) * rx;
+    smoothY = CONFIG.SMOOTH_ALPHA * smoothY + (1 - CONFIG.SMOOTH_ALPHA) * ry;
+
+    const last = trail.at(-1);
+    if (!last || Math.hypot(smoothX - last.x, smoothY - last.y) > CONFIG.MOVE_THRESHOLD) {
+      trail.push({ x: smoothX, y: smoothY });
+      if (trail.length > CONFIG.TRAIL_MAX) trail.shift();
+    }
+  } else {
+    // Any other gesture — clear trail
+    trail = [];
+  }
+
+  drawTrail();
+});
+
+// ════════════════════════════════════════════════════════
+//  MEDIAPIPE SETUP
+// ════════════════════════════════════════════════════════
+
+const camera = new Camera(video, {
+  onFrame: async () => { await hands.send({ image: video }); },
+  width: 640, height: 480,
+});
+camera.start().then(() => logEntry('Camera started', 'ok'));
+
+// ════════════════════════════════════════════════════════
+//  CLEAR BUTTON
+// ════════════════════════════════════════════════════════
+document.getElementById('btn-clear').addEventListener('click', () => {
+  trail = [];
+  if (shapeHoldTimer) { clearInterval(shapeHoldTimer); shapeHoldTimer = null; setRing(0); }
+  ctx.clearRect(0, 0, 640, 480);
+  document.getElementById('hud-shape').textContent = '—';
+  document.getElementById('hud-cmd').textContent   = '—';
+  logEntry('Trail cleared');
+});
+
+// ════════════════════════════════════════════════════════
+//  PING BACKEND on load
+// ════════════════════════════════════════════════════════
+(async () => {
+  try {
+    const r = await fetch(`${CONFIG.BACKEND_URL}/status`, { signal: AbortSignal.timeout(2000) });
+    if (r.ok) setConn(true);
+  } catch { setConn(false); }
+})();
+
+logEntry('System ready — show your hand to the camera', 'ok');
+</script>
+</body>
+</html>
